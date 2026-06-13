@@ -1,0 +1,35 @@
+name: Deploy to Hugging Face Spaces
+
+# main へ push するたびに Hugging Face Space へ同期する(手動実行も可)。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # HF へ履歴ごと push するため全履歴を取得
+
+      - name: Push to Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # 既定は kabayaki123/CG-task2。別の Space に出す場合は
+          # GitHub の Settings → Variables で HF_USERNAME / HF_SPACE を上書きする。
+          HF_USERNAME: ${{ vars.HF_USERNAME || 'kabayaki123' }}
+          HF_SPACE: ${{ vars.HF_SPACE || 'CG-task2' }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::secret HF_TOKEN が未設定です。GitHub の Settings → Secrets で追加してください。"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          # write 権限の HF トークンで Space リポジトリへ強制 push
+          git push --force \
+            "https://${HF_USERNAME}:${HF_TOKEN}@huggingface.co/spaces/${HF_USERNAME}/${HF_SPACE}.git" \
+            HEAD:main

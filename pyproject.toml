@@ -1,0 +1,21 @@
+[project]
+name = "task2"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.136.3",
+    "numpy>=2.4.6",
+    "scipy>=1.17.1",
+    "uvicorn[standard]>=0.49.0",
+    "websockets>=16.0",
+]
+
+# matplotlib はデスクトップ版 (sph.py / mac.py) と --save の図生成だけに必要。
+# Web サーバ (server.py) は使わないので任意グループに分け、Docker では入れない。
+[dependency-groups]
+viz = ["matplotlib>=3.11.0"]
+
+[tool.uv]
+default-groups = ["viz"]  # ローカルの `uv sync` では従来どおり matplotlib も入る

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>2次元流体シミュレーション — 格子法 / 粒子法</title>
+<style>
+  :root { --accent: #2563eb; }
+  body {
+    font-family: "Hiragino Sans", "Noto Sans JP", sans-serif;
+    background: #f3f4f6; color: #1f2937;
+    display: flex; flex-direction: column; align-items: center;
+    margin: 0; padding: 16px;
+  }
+  h1 { font-size: 18px; margin: 8px 0 12px; }
+  .tabs { display: flex; gap: 4px; margin-bottom: 10px; }
+  .tabs button {
+    padding: 8px 22px; font-size: 14px; border: 1px solid #d1d5db;
+    border-radius: 8px 8px 0 0; background: #e5e7eb; cursor: pointer;
+  }
+  .tabs button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #board {
+    background: #fff; border: 1px solid #d1d5db; border-radius: 0 8px 8px 8px;
+    padding: 14px; box-shadow: 0 1px 4px rgba(0,0,0,.08);
+  }
+  canvas { display: block; border: 2px solid #374151; cursor: crosshair; touch-action: none; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; align-items: center; }
+  .toolbar button {
+    padding: 7px 14px; font-size: 13px; border: 1px solid #d1d5db;
+    border-radius: 6px; background: #fff; cursor: pointer;
+  }
+  .toolbar button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .toolbar button.tool.active { background: #1f2937; color: #fff; border-color: #1f2937; }
+  .toolbar button:disabled { opacity: .4; cursor: default; }
+  .sep { width: 1px; height: 24px; background: #d1d5db; margin: 0 4px; }
+  #status { font-size: 12px; color: #4b5563; margin-top: 6px; min-height: 1.2em; }
+  #hint { font-size: 12px; color: #6b7280; margin-top: 2px; }
+</style>
+</head>
+<body>
+<h1>2次元流体シミュレーション(格子法 / 粒子法)</h1>
+
+<div class="tabs">
+  <button id="tab-sph" class="active">粒子法 (SPH)</button>
+  <button id="tab-mac">格子法 (MAC)</button>
+</div>
+
+<div id="board">
+  <canvas id="cv" width="600" height="600"></canvas>
+  <div class="toolbar">
+    <button id="bt-brush" class="tool active">🖌 水を描く</button>
+    <button id="bt-erase" class="tool">⌫ 消しゴム</button>
+    <button id="bt-clear">クリア</button>
+    <button id="bt-dam">ダム配置</button>
+    <span class="sep"></span>
+    <button id="bt-start" class="primary">▶ スタート</button>
+    <button id="bt-pause" disabled>⏸ 一時停止</button>
+    <button id="bt-reset" disabled>↺ リセット</button>
+  </div>
+  <div id="status">接続中...</div>
+  <div id="hint">編集中: ドラッグで水の初期配置を描く / 実行中: ドラッグで水を押せる</div>
+</div>
+
+<script>
+"use strict";
+const MASK_N = 48, L = 1.0;
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d");
+const W = cv.width, H = cv.height, CELL = W / MASK_N;
+const $ = id => document.getElementById(id);
+
+// 状態: "edit"(配置編集) / "run" / "pause"
+let state = "edit";
+let method = "sph";
+let tool = 1;                                  // 1=ブラシ, 0=消しゴム
+const mask = new Uint8Array(MASK_N * MASK_N);  // mask[i*MASK_N+j], i=x, j=y(下から上)
+let frame = null;                              // 最新の受信フレーム {t, n, data}
+let pointerDown = false;
+let drag = {x: 0, y: 0, vx: 0, vy: 0, last: null, sent: 0};
+
+// ---- WebSocket ----(HTTPS 配信時は wss:// が必須)
+const wsProto = location.protocol === "https:" ? "wss" : "ws";
+const ws = new WebSocket(`${wsProto}://${location.host}/ws`);
+ws.binaryType = "arraybuffer";
+ws.onopen = () => setStatus("接続済み。水を描いてスタートしてください。");
+ws.onclose = () => setStatus("サーバとの接続が切れました。ページを再読み込みしてください。");
+ws.onmessage = ev => {
+  const a = new Float32Array(ev.data);
+  frame = {t: a[0], n: a[1] | 0, data: a.subarray(2)};
+  if (state === "run") {
+    render();
+    setStatus(`t = ${frame.t.toFixed(2)} s / 粒子数 ${frame.n}`);
+  }
+};
+const send = obj => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+
+// ---- 座標変換(キャンバスは y 下向き、領域は y 上向き) ----
+const toDomain = (px, py) => [px / W * L, (H - py) / H * L];
+const canvasPos = ev => {
+  const r = cv.getBoundingClientRect();
+  return [ev.clientX - r.left, ev.clientY - r.top];
+};
+
+// ---- マスク編集 ----
+function paint(px, py) {
+  const ci = px / W * MASK_N, cj = (H - py) / H * MASK_N;
+  const R = 1.6;  // ブラシ半径(セル単位)
+  for (let i = Math.floor(ci - R); i <= Math.ceil(ci + R); i++) {
+    for (let j = Math.floor(cj - R); j <= Math.ceil(cj + R); j++) {
+      if (i < 0 || j < 0 || i >= MASK_N || j >= MASK_N) continue;
+      if ((i + .5 - ci) ** 2 + (j + .5 - cj) ** 2 <= R * R) mask[i * MASK_N + j] = tool;
+    }
+  }
+  render();
+}
+
+function setDam() {
+  mask.fill(0);
+  const nx = Math.round(0.4 * MASK_N), ny = Math.round(0.6 * MASK_N);
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) mask[i * MASK_N + j] = 1;
+  render();
+}
+
+// ---- 描画 ----
+function speedColor(s) {
+  const c = Math.min(s / 2.0, 1.0);  // 0〜2 m/s を色相 215°(青)→ 45°(黄)に対応
+  return `hsl(${215 - 170 * c}, 85%, ${45 + 15 * c}%)`;
+}
+
+function render() {
+  ctx.clearRect(0, 0, W, H);
+  if (state === "edit") {
+    ctx.fillStyle = "#93c5fd";
+    for (let i = 0; i < MASK_N; i++)
+      for (let j = 0; j < MASK_N; j++)
+        if (mask[i * MASK_N + j])
+          ctx.fillRect(i * CELL, H - (j + 1) * CELL, CELL + .5, CELL + .5);
+    ctx.strokeStyle = "#e5e7eb";
+    ctx.strokeRect(0, 0, W, H);
+  } else if (frame) {
+    const r = method === "sph" ? 4.5 : 2.5;
+    for (let k = 0; k < frame.n; k++) {
+      const x = frame.data[3 * k] / L * W;
+      const y = H - frame.data[3 * k + 1] / L * H;
+      ctx.fillStyle = speedColor(frame.data[3 * k + 2]);
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, 6.2832);
+      ctx.fill();
+    }
+  }
+}
+
+// ---- ポインタ操作 ----
+cv.addEventListener("pointerdown", ev => {
+  cv.setPointerCapture(ev.pointerId);
+  pointerDown = true;
+  const [px, py] = canvasPos(ev);
+  if (state === "edit") paint(px, py);
+  else drag = {x: 0, y: 0, vx: 0, vy: 0, last: [...toDomain(px, py), performance.now()], sent: 0};
+});
+cv.addEventListener("pointermove", ev => {
+  if (!pointerDown) return;
+  const [px, py] = canvasPos(ev);
+  if (state === "edit") { paint(px, py); return; }
+  if (state !== "run") return;
+  const [x, y] = toDomain(px, py);
+  const now = performance.now();
+  if (drag.last) {
+    const dt = Math.max((now - drag.last[2]) / 1000, 1e-3);
+    const clip = v => Math.max(-3, Math.min(3, v));  // fluids.MOUSE_VMAX と揃える
+    drag.vx = clip(0.5 * drag.vx + 0.5 * (x - drag.last[0]) / dt);
+    drag.vy = clip(0.5 * drag.vy + 0.5 * (y - drag.last[1]) / dt);
+  }
+  drag.last = [x, y, now];
+  if (now - drag.sent > 30) {  // 約30msごとに送信
+    send({type: "drag", x, y, vx: drag.vx, vy: drag.vy});
+    drag.sent = now;
+  }
+});
+const endPointer = () => {
+  if (pointerDown && state !== "edit") send({type: "drag_end"});
+  pointerDown = false;
+};
+cv.addEventListener("pointerup", endPointer);
+cv.addEventListener("pointercancel", endPointer);
+
+// ---- ボタン ----
+function setState(s) {
+  state = s;
+  $("bt-start").disabled = s !== "edit";
+  $("bt-pause").disabled = s === "edit";
+  $("bt-reset").disabled = s === "edit";
+  $("bt-pause").textContent = s === "pause" ? "▶ 再開" : "⏸ 一時停止";
+  for (const id of ["bt-brush", "bt-erase", "bt-clear", "bt-dam"])
+    $(id).disabled = s !== "edit";
+  cv.style.cursor = s === "edit" ? "crosshair" : "grab";
+  render();
+}
+
+$("bt-brush").onclick = () => { tool = 1; $("bt-brush").classList.add("active"); $("bt-erase").classList.remove("active"); };
+$("bt-erase").onclick = () => { tool = 0; $("bt-erase").classList.add("active"); $("bt-brush").classList.remove("active"); };
+$("bt-clear").onclick = () => { mask.fill(0); render(); };
+$("bt-dam").onclick = setDam;
+
+$("bt-start").onclick = () => {
+  if (!mask.some(v => v)) { setStatus("先に水の初期配置を描いてください。"); return; }
+  send({type: "start", method, mask: Array.from(mask)});
+  frame = null;
+  setState("run");
+  setStatus("計算中...");
+};
+$("bt-pause").onclick = () => {
+  if (state === "run") { send({type: "pause"}); setState("pause"); }
+  else { send({type: "resume"}); setState("run"); }
+};
+$("bt-reset").onclick = () => {
+  send({type: "reset"});
+  frame = null;
+  setState("edit");
+  setStatus("初期配置を編集できます。");
+};
+
+// ---- タブ ----
+function setMethod(m) {
+  method = m;
+  $("tab-sph").classList.toggle("active", m === "sph");
+  $("tab-mac").classList.toggle("active", m === "mac");
+  send({type: "reset"});
+  frame = null;
+  setState("edit");
+  setStatus(`${m === "sph" ? "粒子法 (SPH)" : "格子法 (MAC)"} を選択。初期配置を編集できます。`);
+}
+$("tab-sph").onclick = () => setMethod("sph");
+$("tab-mac").onclick = () => setMethod("mac");
+
+const setStatus = s => { $("status").textContent = s; };
+
+setDam();      // 初期はダムブレイク配置
+setState("edit");
+</script>
+</body>
+</html>
