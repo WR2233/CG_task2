@@ -57,7 +57,7 @@
     <button id="bt-reset" disabled>↺ リセット</button>
   </div>
   <div id="status">接続中...</div>
-  <div id="hint">編集中: ドラッグで水の初期配置を描く / 実行中: ドラッグで水を押せる</div>
+  <div id="hint">ドラッグで水の初期配置を描き、スタートを押す</div>
 </div>
 
 <script>
@@ -74,7 +74,6 @@ let tool = 1;                                  // 1=ブラシ, 0=消しゴム
 const mask = new Uint8Array(MASK_N * MASK_N);  // mask[i*MASK_N+j], i=x, j=y(下から上)
 let frame = null;                              // 最新の受信フレーム {t, n, data}
 let pointerDown = false;
-let drag = {x: 0, y: 0, vx: 0, vy: 0, last: null, sent: 0};
 
 // ---- WebSocket ----(HTTPS 配信時は wss:// が必須)
 const wsProto = location.protocol === "https:" ? "wss" : "ws";
@@ -93,7 +92,6 @@ ws.onmessage = ev => {
 const send = obj => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); };
 
 // ---- 座標変換(キャンバスは y 下向き、領域は y 上向き) ----
-const toDomain = (px, py) => [px / W * L, (H - py) / H * L];
 const canvasPos = ev => {
   const r = cv.getBoundingClientRect();
   return [ev.clientX - r.left, ev.clientY - r.top];
@@ -148,37 +146,20 @@ function render() {
   }
 }
 
-// ---- ポインタ操作 ----
+// ---- ポインタ操作(編集中の水域ペイントのみ) ----
 cv.addEventListener("pointerdown", ev => {
+  if (state !== "edit") return;
   cv.setPointerCapture(ev.pointerId);
   pointerDown = true;
   const [px, py] = canvasPos(ev);
-  if (state === "edit") paint(px, py);
-  else drag = {x: 0, y: 0, vx: 0, vy: 0, last: [...toDomain(px, py), performance.now()], sent: 0};
+  paint(px, py);
 });
 cv.addEventListener("pointermove", ev => {
-  if (!pointerDown) return;
+  if (!pointerDown || state !== "edit") return;
   const [px, py] = canvasPos(ev);
-  if (state === "edit") { paint(px, py); return; }
-  if (state !== "run") return;
-  const [x, y] = toDomain(px, py);
-  const now = performance.now();
-  if (drag.last) {
-    const dt = Math.max((now - drag.last[2]) / 1000, 1e-3);
-    const clip = v => Math.max(-3, Math.min(3, v));  // fluids.MOUSE_VMAX と揃える
-    drag.vx = clip(0.5 * drag.vx + 0.5 * (x - drag.last[0]) / dt);
-    drag.vy = clip(0.5 * drag.vy + 0.5 * (y - drag.last[1]) / dt);
-  }
-  drag.last = [x, y, now];
-  if (now - drag.sent > 30) {  // 約30msごとに送信
-    send({type: "drag", x, y, vx: drag.vx, vy: drag.vy});
-    drag.sent = now;
-  }
+  paint(px, py);
 });
-const endPointer = () => {
-  if (pointerDown && state !== "edit") send({type: "drag_end"});
-  pointerDown = false;
-};
+const endPointer = () => { pointerDown = false; };
 cv.addEventListener("pointerup", endPointer);
 cv.addEventListener("pointercancel", endPointer);
 

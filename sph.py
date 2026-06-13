@@ -3,10 +3,10 @@
 ソルバ本体は fluids.SPHSim(WCSPH)を参照。
 
 実行:
-  uv run python sph.py          # インタラクティブ表示(マウスドラッグで水を押せる)
+  uv run python sph.py          # インタラクティブ表示
   uv run python sph.py --save   # out/sph.gif, out/sph_snapshots.png を保存
 
-操作: ドラッグ=水を押す / Space=一時停止 / R=リセット / Q=終了
+操作: Space=一時停止 / R=リセット / Q=終了
 (Web 版は `uv run python server.py` → http://127.0.0.1:8000)
 """
 
@@ -26,7 +26,7 @@ import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation, PillowWriter
 from matplotlib.patches import Rectangle
 
-from fluids import L, MOUSE_VMAX, SPHSim
+from fluids import L, SPHSim
 
 
 def make_axes(ax):
@@ -47,32 +47,9 @@ def run_interactive():
                     cmap="viridis", vmin=0, vmax=2.0)
     fig.colorbar(sc, ax=ax, label="speed [m/s]", shrink=0.8)
     title = ax.set_title("")
-    ax.set_xlabel("ドラッグ: 水を押す / Space: 一時停止 / R: リセット / Q: 終了")
+    ax.set_xlabel("Space: 一時停止 / R: リセット / Q: 終了")
 
-    st = {"paused": False, "down": False, "mx": 0.0, "my": 0.0,
-          "mvx": 0.0, "mvy": 0.0, "last": None}
-
-    def on_press(ev):
-        if ev.xdata is not None:
-            st.update(down=True, mx=ev.xdata, my=ev.ydata,
-                      last=(ev.xdata, ev.ydata, time.perf_counter()))
-
-    def on_release(_ev):
-        st.update(down=False, last=None, mvx=0.0, mvy=0.0)
-
-    def on_motion(ev):
-        if not st["down"] or ev.xdata is None:
-            return
-        now = time.perf_counter()
-        if st["last"] is not None:
-            lx, ly, lt = st["last"]
-            dt = max(now - lt, 1e-3)
-            # 急峻な値を抑えるため指数移動平均 + 上限クリップ
-            st["mvx"] = np.clip(0.5 * st["mvx"] + 0.5 * (ev.xdata - lx) / dt,
-                                -MOUSE_VMAX, MOUSE_VMAX)
-            st["mvy"] = np.clip(0.5 * st["mvy"] + 0.5 * (ev.ydata - ly) / dt,
-                                -MOUSE_VMAX, MOUSE_VMAX)
-        st.update(mx=ev.xdata, my=ev.ydata, last=(ev.xdata, ev.ydata, now))
+    st = {"paused": False}
 
     def on_key(ev):
         if ev.key == " ":
@@ -82,19 +59,13 @@ def run_interactive():
         elif ev.key in ("q", "Q"):
             plt.close(fig)
 
-    fig.canvas.mpl_connect("button_press_event", on_press)
-    fig.canvas.mpl_connect("button_release_event", on_release)
-    fig.canvas.mpl_connect("motion_notify_event", on_motion)
     fig.canvas.mpl_connect("key_press_event", on_key)
 
     def update(_):
         if not st["paused"]:
-            mouse = (st["mx"], st["my"], st["mvx"], st["mvy"]) if st["down"] else None
             deadline = time.perf_counter() + 0.025  # 1フレームの計算予算 [s]
             while time.perf_counter() < deadline:
-                sim.step(mouse)
-            st["mvx"] *= 0.7  # マウス静止時は押す力を減衰
-            st["mvy"] *= 0.7
+                sim.step()
         sc.set_offsets(sim.pos[: sim.n_fluid])
         sc.set_array(np.linalg.norm(sim.vel[: sim.n_fluid], axis=1))
         title.set_text(f"SPH dam break  t = {sim.t:.2f} s"

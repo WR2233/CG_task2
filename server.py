@@ -2,14 +2,13 @@
 
 物理計算(fluids.SPHSim / fluids.MACSim)はサーバ側 Python で実行し、
 粒子位置をバイナリフレームでブラウザへ配信する。ブラウザは Canvas 描画と
-操作(タブ切替・水領域ペイント・スタート/一時停止/リセット・ドラッグ外力)のみ。
+操作(タブ切替・水領域ペイント・スタート/一時停止/リセット)のみ。
 
 実行: uv run python server.py → http://127.0.0.1:8000
 
 WebSocket プロトコル(クライアント→サーバ、JSON):
   {type:"start",  method:"sph"|"mac", mask:[0/1 × MASK_N²]}  # mask[i*MASK_N+j], i=x, j=y(下から上)
   {type:"pause"} / {type:"resume"} / {type:"reset"}
-  {type:"drag", x,y,vx,vy} / {type:"drag_end"}               # 領域座標 [m]
 サーバ→クライアント(バイナリ, float32):
   [t, n, x0,y0,speed0, x1,y1,speed1, ...]
 """
@@ -31,7 +30,6 @@ app = FastAPI()
 ROOT = Path(__file__).parent
 
 FRAME_BUDGET = 0.025  # 1フレームあたりの計算予算 [s]
-MOUSE_TIMEOUT = 0.2  # ドラッグ情報の有効期限 [s]
 
 
 @app.get("/")
@@ -65,12 +63,9 @@ async def step_loop(ws: WebSocket, st: dict):
     while True:
         sim = st["sim"]
         if sim is not None and st["running"]:
-            mouse = st["mouse"]
-            if mouse is not None and time.perf_counter() - st["mouse_t"] > MOUSE_TIMEOUT:
-                mouse = None
             deadline = time.perf_counter() + FRAME_BUDGET
             while time.perf_counter() < deadline:
-                sim.step(mouse=mouse)
+                sim.step()
             await ws.send_bytes(encode_frame(sim))
             await asyncio.sleep(0.005)  # 受信処理に制御を譲る
         else:
@@ -80,7 +75,7 @@ async def step_loop(ws: WebSocket, st: dict):
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
-    st = {"sim": None, "running": False, "mouse": None, "mouse_t": 0.0}
+    st = {"sim": None, "running": False}
     stepper = asyncio.create_task(step_loop(ws, st))
     try:
         while True:
@@ -99,11 +94,6 @@ async def ws_endpoint(ws: WebSocket):
             elif t == "reset":
                 st["sim"] = None
                 st["running"] = False
-            elif t == "drag":
-                st["mouse"] = (msg["x"], msg["y"], msg["vx"], msg["vy"])
-                st["mouse_t"] = time.perf_counter()
-            elif t == "drag_end":
-                st["mouse"] = None
     except WebSocketDisconnect:
         pass
     finally:

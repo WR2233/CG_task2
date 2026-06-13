@@ -1,10 +1,10 @@
-"""2次元流体ソルバ共通モジュール(numpy スクラッチ実装).
+"""2次元流体ソルバ共通モジュール
 
 - SPHSim: 粒子法 (Weakly Compressible SPH)
 - MACSim: 格子法 (MAC 法)
 
 初期の水領域は (MASK_N x MASK_N) のブールマスク(mask[i, j], i が x 方向、
-j が y 方向で下から上)で与える。省略時はダムブレイク(左下の水柱)。
+j が y 方向で下から上)で与える。デフォルトは左下に水柱
 """
 
 import numpy as np
@@ -17,17 +17,11 @@ RHO0 = 1000.0  # 基準密度 [kg/m^3]
 G = 9.81
 MASK_N = 48  # 水領域マスクの分割数
 
-# マウス(外力)操作
-MOUSE_R = 0.10  # 作用半径 [m]
-MOUSE_RATE = 25.0  # 速度の追従率 [1/s]
-MOUSE_VMAX = 3.0  # マウス速度の上限 [m/s]
-
-
 def dam_mask():
-    """既定のダムブレイク水柱マスク."""
-    m = np.zeros((MASK_N, MASK_N), dtype=bool)
-    m[: int(round(WX / L * MASK_N)), : int(round(WY / L * MASK_N))] = True
-    return m
+    """既定のダムブレイク水柱マスク"""
+    mask = np.zeros((MASK_N, MASK_N), dtype=bool)
+    mask[: int(round(WX / L * MASK_N)), : int(round(WY / L * MASK_N))] = True
+    return mask
 
 
 def in_mask(mask, x, y):
@@ -39,7 +33,7 @@ def in_mask(mask, x, y):
 
 # ================ 粒子法: WCSPH ================
 GAMMA = 7.0
-ALPHA = 0.08  # 人工粘性係数
+ALPHA = 0.08  # 粘性係数
 
 
 class SPHSim:
@@ -99,11 +93,8 @@ class SPHSim:
         )
         return self.sig * dw / (self.h * np.maximum(r, 1e-12))
 
-    def step(self, mouse=None):
-        """1ステップ進める(密度総和 → 圧力 → 加速度 → 半陰的オイラー).
-
-        mouse: (x, y, vx, vy) が与えられたら近傍の流体粒子をその速度へ引き込む。
-        """
+    def step(self):
+        """1ステップ進める(密度総和 → 圧力 → 加速度 → 半陰的オイラー)."""
         if self.n_fluid == 0:
             self.t += self.dt
             return
@@ -145,14 +136,6 @@ class SPHSim:
 
         # 壁粒子は動かさない
         vel[:nf] += self.dt * acc[:nf]
-
-        # マウス力: 作用半径内の粒子速度をマウス速度へ指数的に追従させる
-        if mouse is not None:
-            mx, my, mvx, mvy = mouse
-            d2 = np.sum((pos[:nf] - (mx, my)) ** 2, axis=1)
-            wgt = np.exp(-d2 / MOUSE_R**2)
-            blend = (min(1.0, MOUSE_RATE * self.dt) * wgt)[:, None]
-            vel[:nf] += blend * ((mvx, mvy) - vel[:nf])
 
         pos[:nf] += self.dt * vel[:nf]
         self.t += self.dt
@@ -301,11 +284,8 @@ class MACSim:
             valid |= grow
         return q
 
-    def step(self, dt_cap=np.inf, mouse=None):
-        """1ステップ進めて実際の dt を返す.
-
-        mouse: (x, y, vx, vy) が与えられたら近傍の面速度をその速度へ引き込む。
-        """
+    def step(self, dt_cap=np.inf):
+        """1ステップ進めて実際の dt を返す."""
         n, dx = self.n, self.dx
         m = self.markers
         if len(m) == 0:
@@ -323,15 +303,6 @@ class MACSim:
 
         self.advect(dt)
         self.v -= G * dt
-
-        # マウス力: 作用半径内の面速度をマウス速度へ指数的に追従させる
-        if mouse is not None:
-            mx, my, mvx, mvy = mouse
-            blend = min(1.0, MOUSE_RATE * dt)
-            wu = np.exp(-((self.ux - mx) ** 2 + (self.uy - my) ** 2) / MOUSE_R**2)
-            self.u += blend * wu * (mvx - self.u)
-            wv = np.exp(-((self.vx - mx) ** 2 + (self.vy - my) ** 2) / MOUSE_R**2)
-            self.v += blend * wv * (mvy - self.v)
 
         self.apply_bc(self.u, self.v)
         p = self.pressure_solve(fluid, dt)
