@@ -29,7 +29,12 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          # write 権限の HF トークンで Space リポジトリへ強制 push
+          # レポート用の図 (out/ のバイナリ) は HF では不要で、pre-receive hook に弾かれる。
+          # out/ を除いた履歴なしの単一コミットを作って Space へ強制 push する。
+          rm -rf out
+          git checkout --orphan hf-deploy
+          git add -A
+          git commit -q -m "Deploy from GitHub ${GITHUB_SHA}"
           git push --force \
             "https://${HF_USERNAME}:${HF_TOKEN}@huggingface.co/spaces/${HF_USERNAME}/${HF_SPACE}.git" \
-            HEAD:main
+            hf-deploy:main
