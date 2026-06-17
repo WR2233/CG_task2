@@ -8,3 +8,6 @@ wheels/
 
 # Virtual environments
 .venv
+
+# レポート(HF Space では不要。バイナリ図/PDF が pre-receive hook に弾かれる)
+report/
