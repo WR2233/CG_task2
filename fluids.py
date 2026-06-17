@@ -32,8 +32,7 @@ def in_mask(mask, x, y):
 
 
 # ================ 粒子法: WCSPH ================
-GAMMA = 7.0
-ALPHA = 0.08  # 粘性係数
+MU = 5.0  # 粘性係数 μ [Pa·s](Müller の物理粘性 μ∇²v)
 
 
 class SPHSim:
@@ -41,7 +40,7 @@ class SPHSim:
         self.dx = dx
         self.h = 1.3 * dx
         self.c0 = c0_factor * np.sqrt(2 * G * L)  # 数値音速(最大落下高さ基準)
-        self.B = self.c0**2 * RHO0 / GAMMA  # Tait 式の係数
+        self.k = self.c0**2  # 線形状態方程式の剛性(Tait 式の ρ0 近傍での線形化に相当)
         self.mass = RHO0 * dx * dx  # 粒子質量(単位奥行き)
         self.dt = 0.25 * self.h / self.c0  # 音速 CFL 条件
         self.sig = 10.0 / (7.0 * np.pi * self.h**2)  # 3次スプラインの2D正規化
@@ -114,18 +113,18 @@ class SPHSim:
             + np.bincount(j, w, minlength=n)
         )
 
-        # 圧力(負圧は引張不安定を避けるためゼロに切り上げ)
-        p = np.maximum(self.B * ((rho / RHO0) ** GAMMA - 1.0), 0.0)
+        # 圧力(線形状態方程式 p = k(ρ - ρ0)。負圧は引張不安定を避けゼロに切り上げ)
+        p = np.maximum(self.k * (rho - RHO0), 0.0)
 
-        # 圧力項 + Monaghan 人工粘性
+        # 圧力項(対称化 Müller 形)と粘性項(Müller の物理粘性 μ∇²v)
+        kgc = self.kernel_grad_coef(r)
+        coef_p = -self.mass * (p[i] + p[j]) / (2.0 * rho[i] * rho[j])
+        f_pair = (coef_p * kgc)[:, None] * rij  # 圧力(∇W 方向)
+
+        # 粘性 a_i = 2μ Σ m/(ρiρj)·(r·∇W)/(r²+εh²)·(v_i−v_j)  [Morris 1997 の安定形]
         vij = vel[i] - vel[j]
-        vdotr = np.einsum("ij,ij->i", vij, rij)
-        mu = self.h * vdotr / (r**2 + 0.01 * self.h**2)
-        pi_visc = np.where(
-            vdotr < 0.0, -ALPHA * self.c0 * mu / (0.5 * (rho[i] + rho[j])), 0.0
-        )
-        coef = -self.mass * (p[i] / rho[i] ** 2 + p[j] / rho[j] ** 2 + pi_visc)
-        f_pair = (coef * self.kernel_grad_coef(r))[:, None] * rij
+        visc = 2.0 * MU * self.mass / (rho[i] * rho[j]) * kgc * r**2 / (r**2 + 0.01 * self.h**2)
+        f_pair += visc[:, None] * vij  # 粘性(速度差方向)
 
         acc = np.zeros_like(pos)
         for d in range(2):
