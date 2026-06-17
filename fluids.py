@@ -121,7 +121,7 @@ class SPHSim:
         coef_p = -self.mass * (p[i] + p[j]) / (2.0 * rho[i] * rho[j])
         f_pair = (coef_p * kgc)[:, None] * rij  # 圧力(∇W 方向)
 
-        # 粘性 a_i = 2μ Σ m/(ρiρj)·(r·∇W)/(r²+εh²)·(v_i−v_j)  [Morris 1997 の安定形]
+        # 粘性 a_i = 2μ Σ m/(ρiρj)·(r·∇W)/(r²+εh²)·(v_i−v_j) 
         vij = vel[i] - vel[j]
         visc = 2.0 * MU * self.mass / (rho[i] * rho[j]) * kgc * r**2 / (r**2 + 0.01 * self.h**2)
         f_pair += visc[:, None] * vij  # 粘性(速度差方向)
@@ -154,7 +154,7 @@ class MACSim:
         self.sor_iters = sor_iters
         self.sor_tol = sor_tol
         self.mask = dam_mask() if mask is None else mask
-        # 面の座標(マウス力と移流の格子点計算用)
+        # 面の座標(移流の格子点計算用)
         idx = np.arange(n + 1)
         self.ux, self.uy = np.meshgrid(
             idx * self.dx, (np.arange(n) + 0.5) * self.dx, indexing="ij"
